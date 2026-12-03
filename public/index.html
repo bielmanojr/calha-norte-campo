@@ -3,23 +3,28 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<meta name="theme-color" content="#0f5f53">
+<meta name="theme-color" content="#1E372C">
 <meta name="robots" content="noindex, nofollow">
 <title>Calha Norte · Serviços em campo</title>
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-<link href="https://fonts.googleapis.com/css2?family=Fira+Sans:wght@400;500;600;700&display=swap" rel="stylesheet">
+<link href="https://fonts.googleapis.com/css2?family=Manrope:wght@400;500;600;700;800&family=Space+Grotesk:wght@600;700&display=swap" rel="stylesheet">
 <link rel="stylesheet" href="estilo.css">
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="icon" href="icone.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="icone-180.png">
 </head>
 <body>
 <header class="top">
-  <a class="brand" href="#/">Calha Norte <span>Serviços em campo</span></a>
-  <div class="top-right">
-    <span class="prog" id="prog"></span>
+  <div class="top-row">
+    <a class="brand" href="#/" aria-label="Calha Norte · início"><img src="logo.svg" alt="Calha Norte"></a>
     <button class="who" id="who" type="button" aria-label="Trocar nome"></button>
   </div>
+  <div class="top-sub">
+    <span class="app-name">Serviços em campo</span>
+    <span class="prog" id="prog"></span>
+  </div>
+  <div class="progbar"><b id="progbar"></b></div>
 </header>
 <main id="app" aria-live="polite"></main>
 <div class="toast" id="toast" role="status"></div>

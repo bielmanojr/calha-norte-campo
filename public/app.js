@@ -8,11 +8,14 @@ const PRI = {
   'A validar': { c: '#7b8580', t: '#fff', k: 'pv', n: 'A validar' },
 };
 const ORDER = ['P1 · Crítica', 'P2 · Alta', 'P3 · Média', 'P4 · Baixa'];
-const GREEN = '#2e9e5b', TEAL = '#0f5f53';
+const GREEN = '#2e9e5b', TEAL = '#21533C';
 const TAGU = 0.767; // etiquetas do mapa geral em escala fixa (mesmo arranjo do PDF)
 const $ = (s, el = document) => el.querySelector(s);
 const app = $('#app');
 let D = null, ST = {}, NAME = '';
+let FILTRO = (() => { try { return localStorage.getItem('cn_filtro') || 'todos'; } catch { return 'todos'; } })();
+let BUSCA = '';
+const norm = s => String(s || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
 const svgCache = {};
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const pri = p => PRI[p] || PRI['A validar'];
@@ -48,7 +51,7 @@ async function loadStatus() {
     const rows = await api('/api/status');
     const m = {}; rows.forEach(r => { m[r.sid] = { done: !!r.done, by: r.nome, at: r.quando }; });
     const changed = JSON.stringify(m) !== JSON.stringify(ST);
-    ST = m; if (changed) render();
+    ST = m; if (changed && !(document.activeElement && document.activeElement.id === 'q')) render();
   } catch (e) { /* sem conexão: mantém o último estado */ }
 }
 async function setDone(sid, done) {
@@ -70,7 +73,8 @@ let toastT;
 function toast(msg) { const t = $('#toast'); t.textContent = msg; t.classList.add('on'); clearTimeout(toastT); toastT = setTimeout(() => t.classList.remove('on'), 2600); }
 function topbar() {
   const all = D.maps.flatMap(m => m.points); const d = all.filter(pointDone).length;
-  $('#prog').textContent = `${d}/${all.length} pontos concluídos`;
+  $('#prog').textContent = `${d} de ${all.length} pontos concluídos`;
+  $('#progbar').style.width = (all.length ? 100 * d / all.length : 0) + '%';
   $('#who').textContent = NAME ? '👤 ' + NAME : 'Entrar';
 }
 function legend() {
@@ -136,6 +140,9 @@ async function viewHome() {
   const m = mapById('modelo-porto');
   app.innerHTML = `
     <h1>Mapa geral do porto</h1>
+    <div class="search"><input id="q" type="search" placeholder="Buscar serviço, local ou número…" value="${esc(BUSCA)}" autocomplete="off" aria-label="Buscar serviço"></div>
+    <div id="results"></div>
+    <div id="homeBody">
     <p class="sub">Toque no nome da construção para abrir a planta. Toque no número para abrir o serviço.</p>
     <div class="mapbox" id="mbox"></div>
     <p class="hint">Arraste o mapa para o lado para ver tudo. Use dois dedos para aproximar.</p>
@@ -146,10 +153,24 @@ async function viewHome() {
       return `<a class="card" href="#/m/${b.plans[0]}"><span class="num">${b.n}</span><span style="flex:1;min-width:0"><div class="t">${esc(b.name)}</div>
         <div class="s">${pr.d}/${pr.t} pontos concluídos${b.plans.length > 1 ? ' · 2 pavimentos' : ''}</div><div class="bar"><b style="width:${pr.t ? 100 * pr.d / pr.t : 0}%"></b></div></span><span class="go">›</span></a>`;
     }).join('')}</div>
-    <h2 class="sec">Pontos no pátio</h2>
-    <div class="list two">${sortPoints(m.points).map(p => pointCard(m, p)).join('')}</div>
+    <div class="sechead"><h2 class="sec">Pontos no pátio</h2>${filterBar()}</div>
+    <div id="yard">${listHtml(m, m.points)}</div>
     <div class="row" style="margin-top:18px"><a class="btn" href="#/relatorio">Relatório e histórico</a></div>
-    <p class="foot">${esc(D.versao)} · prioridades preliminares, sujeitas à validação técnica.</p>`;
+    <p class="foot">${esc(D.versao)} · prioridades preliminares, sujeitas à validação técnica.</p>
+    </div>`;
+  const showResults = () => {
+    const box = $('#results'), body = $('#homeBody');
+    if (!BUSCA.trim()) { box.innerHTML = ''; body.hidden = false; return; }
+    const found = applyFilter(searchPoints(BUSCA));
+    body.hidden = true;
+    box.innerHTML = `<div class="sechead"><h2 class="sec">${found.length} resultado${found.length === 1 ? '' : 's'}</h2>${filterBar()}</div>
+      ${found.length ? `<div class="list two">${sortPoints(found).map(p => pointCard(mapOf(p), p, true)).join('')}</div>` : '<div class="empty">Nada encontrado. Tente outra palavra, como "calçada", "pintura" ou o nome do local.</div>'}`;
+    wireFilters(() => showResults());
+  };
+  $('#q').addEventListener('input', e => { BUSCA = e.target.value; showResults(); });
+  const refYard = () => { $('#yard').innerHTML = listHtml(m, m.points); app.querySelectorAll('[data-filtro]').forEach(b => { b.classList.toggle('on', b.dataset.filtro === FILTRO); b.setAttribute('aria-pressed', b.dataset.filtro === FILTRO); }); };
+  wireFilters(refYard);
+  showResults();
   await mountMap($('#mbox'), m, (layer, u) => {
     D.buildings.forEach(b => {
       const [kind, g] = b.foot;
@@ -167,12 +188,46 @@ async function viewHome() {
   });
 }
 
+function applyFilter(pts) {
+  if (FILTRO === 'pendentes') return pts.filter(p => !pointDone(p));
+  if (FILTRO === 'concluidos') return pts.filter(pointDone);
+  return pts;
+}
+function filterBar(total) {
+  const opts = [['todos', 'Todos'], ['pendentes', 'Pendentes'], ['concluidos', 'Concluídos']];
+  return `<div class="seg" role="group" aria-label="Filtrar pontos">${opts.map(([k, l]) => `<button type="button" data-filtro="${k}" class="${FILTRO === k ? 'on' : ''}" aria-pressed="${FILTRO === k}">${l}</button>`).join('')}</div>`;
+}
+function listHtml(m, pts, where) {
+  const shown = sortPoints(applyFilter(pts));
+  if (!shown.length) return `<div class="empty">${FILTRO === 'pendentes' ? 'Nenhum ponto pendente aqui.' : FILTRO === 'concluidos' ? 'Nenhum ponto concluído aqui ainda.' : 'Nenhum ponto.'}</div>`;
+  return `<div class="list two">${shown.map(p => pointCard(m || mapOf(p), p, where)).join('')}</div>`;
+}
+const mapOf = p => D.maps.find(m => m.points.includes(p));
+function whereOf(m) {
+  if (m.id === 'modelo-porto') return 'Pátio';
+  const b = D.buildings.find(x => x.id === m.building); return b.name + (m.floor ? ' · ' + m.floor : '');
+}
+function searchPoints(q) {
+  const terms = norm(q).split(/\s+/).filter(Boolean); if (!terms.length) return [];
+  const out = [];
+  D.maps.forEach(m => m.points.forEach(p => {
+    const hay = norm([whereOf(m), 'ponto ' + p.n, p.name, ...p.services.flatMap(s => { const v = svc(s); return [v.title, v.body, v.obs, v.code, ...v.comps]; })].join(' '));
+    if (terms.every(t => hay.includes(t))) out.push(p);
+  }));
+  return out;
+}
+function wireFilters(rerender) {
+  app.querySelectorAll('[data-filtro]').forEach(b => b.onclick = () => {
+    FILTRO = b.dataset.filtro; try { localStorage.setItem('cn_filtro', FILTRO); } catch {}
+    rerender();
+  });
+}
 function sortPoints(pts) { return [...pts].sort((x, y) => (pointDone(x) - pointDone(y)) || (x.n - y.n)); }
-function pointCard(m, p) {
+function pointCard(m, p, where) {
   const pr = pointPrio(p);
   const st = pointDone(p) ? (() => { const last = p.services.map(s => ST[s]).filter(Boolean).sort((a, b) => (a.at < b.at ? 1 : -1))[0];
     return `<span class="ok">Concluído</span>${last && last.by ? ' · ' + esc(last.by) : ''}`; })() : esc(pri(pr).n);
-  return `<a class="card${pointDone(p) ? ' is-done' : ''}" href="#/p/${m.id}/${p.n}">${dotHtml(p)}<span style="flex:1;min-width:0"><div class="t">${esc(pointTitle(p))}</div><div class="s">${st}</div></span><span class="go">›</span></a>`;
+  return `<a class="card${pointDone(p) ? ' is-done' : ''}" href="#/p/${m.id}/${p.n}">${dotHtml(p)}<span style="flex:1;min-width:0"><div class="t">${esc(pointTitle(p))}</div><div class="s">${where ? esc(whereOf(m)) + ' · Ponto ' + p.n + ' · ' : ''}${st}</div></span><span class="go">›</span></a>`;
 }
 
 function crumbsFor(m, extra) {
@@ -198,9 +253,11 @@ async function viewPlan(mid) {
     <div class="mapbox plan" id="mbox"></div>
     ${m.viewBox[2] / m.viewBox[3] > 1.7 ? '<p class="hint only-m">Arraste a planta para o lado para ver tudo.</p>' : ''}
     ${legend()}
-    <h2 class="sec">Pontos desta planta (${m.points.length})</h2>
-    <div class="list two">${sortPoints(m.points).map(p => pointCard(m, p)).join('')}</div>
+    <div class="sechead"><h2 class="sec">Pontos desta planta (${m.points.length})</h2>${filterBar()}</div>
+    <div id="plist">${listHtml(m, m.points)}</div>
     <div class="row" style="margin-top:14px"><a class="btn" href="#/">‹ Mapa geral</a></div>`;
+  const refilter = () => { $('#plist').innerHTML = listHtml(m, m.points); app.querySelectorAll('[data-filtro]').forEach(b => { b.classList.toggle('on', b.dataset.filtro === FILTRO); b.setAttribute('aria-pressed', b.dataset.filtro === FILTRO); }); };
+  wireFilters(refilter);
   await mountMap($('#mbox'), m, (layer, u) => {
     [...m.points].sort((a, b) => b.n - a.n).forEach(p => drawPoint(layer, p, p.x, p.y, 14 / u, `#/p/${m.id}/${p.n}`));
   });
