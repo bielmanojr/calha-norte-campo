@@ -94,8 +94,10 @@ async function mountMap(box, m, draw) {
   box.innerHTML = await getSvg(m.svg);
   const svg = box.querySelector('svg');
   const ratio = m.viewBox[2] / m.viewBox[3];
-  if (m.id === 'modelo-porto' && !box.classList.contains('mini')) { box.classList.add('wide'); box.style.setProperty('--minw', '1100px'); }
-  else if (ratio > 1.7) { box.classList.add('wide'); box.style.setProperty('--minw', '720px'); }
+  if (!box.classList.contains('mini')) {
+    if (m.id === 'modelo-porto') { box.classList.add('wide'); box.style.setProperty('--minw', '1050px'); }
+    else if (ratio > 1.7) { box.classList.add('wide'); box.style.setProperty('--minw', Math.round(Math.min(900, 330 * ratio)) + 'px'); }
+  }
   const layer = el('g', { class: 'overlay' }, svg);
   const paint = () => { layer.innerHTML = ''; draw(layer, ppu(svg, m)); };
   requestAnimationFrame(paint);
@@ -145,7 +147,7 @@ async function viewHome() {
         <div class="s">${pr.d}/${pr.t} pontos concluídos${b.plans.length > 1 ? ' · 2 pavimentos' : ''}</div><div class="bar"><b style="width:${pr.t ? 100 * pr.d / pr.t : 0}%"></b></div></span><span class="go">›</span></a>`;
     }).join('')}</div>
     <h2 class="sec">Pontos no pátio</h2>
-    <div class="list">${m.points.map(p => pointCard(m, p)).join('')}</div>
+    <div class="list two">${sortPoints(m.points).map(p => pointCard(m, p)).join('')}</div>
     <div class="row" style="margin-top:18px"><a class="btn" href="#/relatorio">Relatório e histórico</a></div>
     <p class="foot">${esc(D.versao)} · prioridades preliminares, sujeitas à validação técnica.</p>`;
   await mountMap($('#mbox'), m, (layer, u) => {
@@ -165,11 +167,12 @@ async function viewHome() {
   });
 }
 
+function sortPoints(pts) { return [...pts].sort((x, y) => (pointDone(x) - pointDone(y)) || (x.n - y.n)); }
 function pointCard(m, p) {
   const pr = pointPrio(p);
   const st = pointDone(p) ? (() => { const last = p.services.map(s => ST[s]).filter(Boolean).sort((a, b) => (a.at < b.at ? 1 : -1))[0];
     return `<span class="ok">Concluído</span>${last && last.by ? ' · ' + esc(last.by) : ''}`; })() : esc(pri(pr).n);
-  return `<a class="card" href="#/p/${m.id}/${p.n}">${dotHtml(p)}<span style="flex:1;min-width:0"><div class="t">${esc(pointTitle(p))}</div><div class="s">${st}</div></span><span class="go">›</span></a>`;
+  return `<a class="card${pointDone(p) ? ' is-done' : ''}" href="#/p/${m.id}/${p.n}">${dotHtml(p)}<span style="flex:1;min-width:0"><div class="t">${esc(pointTitle(p))}</div><div class="s">${st}</div></span><span class="go">›</span></a>`;
 }
 
 function crumbsFor(m, extra) {
@@ -192,12 +195,12 @@ async function viewPlan(mid) {
     <h1>${esc(m.title)}</h1>
     <p class="sub">${pr.d}/${pr.t} pontos concluídos · toque no número para abrir o serviço.</p>
     ${tabs}
-    <div class="layout plan">
-      <div><div class="mapbox" id="mbox"></div>${legend()}</div>
-      <div><h2 class="sec" style="margin-top:0">Pontos desta planta (${m.points.length})</h2>
-      <div class="list">${m.points.map(p => pointCard(m, p)).join('')}</div>
-      <div class="row" style="margin-top:12px"><a class="btn" href="#/">‹ Mapa geral</a></div></div>
-    </div>`;
+    <div class="mapbox plan" id="mbox"></div>
+    ${m.viewBox[2] / m.viewBox[3] > 1.7 ? '<p class="hint only-m">Arraste a planta para o lado para ver tudo.</p>' : ''}
+    ${legend()}
+    <h2 class="sec">Pontos desta planta (${m.points.length})</h2>
+    <div class="list two">${sortPoints(m.points).map(p => pointCard(m, p)).join('')}</div>
+    <div class="row" style="margin-top:14px"><a class="btn" href="#/">‹ Mapa geral</a></div>`;
   await mountMap($('#mbox'), m, (layer, u) => {
     [...m.points].sort((a, b) => b.n - a.n).forEach(p => drawPoint(layer, p, p.x, p.y, 14 / u, `#/p/${m.id}/${p.n}`));
   });
@@ -224,13 +227,15 @@ async function viewPoint(mid, n) {
   const photos = p.services.flatMap(sid => svc(sid).photos.map(ph => ({ ...ph, sid })));
   app.innerHTML = `
     ${crumbsFor(m, 'Ponto ' + p.n)}
-    <h1>Ponto ${p.n}${p.name ? ' · ' + esc(p.name) : ''}</h1>
+    <h1>Ponto ${p.n}${p.name ? ' · ' + esc(p.name) : ''} ${pointDone(p) ? '<span class="state ok">Concluído</span>' : '<span class="state">Pendente</span>'}</h1>
     <p class="sub">${esc(where)}</p>
     <div class="row"><a class="btn" href="${back}">‹ Voltar ${m.id === 'modelo-porto' ? 'ao mapa geral' : 'à planta'}</a>${m.id !== 'modelo-porto' ? '<a class="btn" href="#/">Mapa geral</a>' : ''}</div>
     <div class="layout point">
       <div class="a-svc">${svcHtml}</div>
       <div class="a-fotos"><h2 class="sec" style="margin-top:0">Fotos (${photos.length})</h2>
-        ${photos.length ? `<div class="photos">${photos.map((ph, i) => `<button type="button" data-photo="${esc(ph.src)}" aria-label="Abrir foto ${i + 1}"><img loading="lazy" src="${esc(ph.src)}" alt="Foto ${i + 1}"></button>`).join('')}</div>` : '<div class="empty">Sem foto vinculada.</div>'}
+        ${photos.length ? `<button type="button" class="hero" data-photo="${esc(photos[0].src)}" aria-label="Ampliar foto 1"><img src="${esc(photos[0].src)}" alt="Foto 1"></button>
+        ${photos.length > 1 ? `<div class="photos">${photos.slice(1).map((ph, i) => `<button type="button" data-photo="${esc(ph.src)}" aria-label="Ampliar foto ${i + 2}"><img loading="lazy" src="${esc(ph.src)}" alt="Foto ${i + 2}"></button>`).join('')}</div>` : ''}
+        <p class="hint">Toque na foto para ampliar.</p>` : '<div class="empty">Sem foto vinculada.</div>'}
       </div>
       <div class="a-mapa"><h2 class="sec" style="margin-top:0">Onde fica</h2><div class="mapbox mini" id="mbox"></div><p class="hint">Ponto ${p.n} destacado. Toque nele para voltar ${m.id === 'modelo-porto' ? 'ao mapa geral' : 'à planta'}.</p></div>
     </div>
