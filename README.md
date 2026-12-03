@@ -15,3 +15,9 @@ Gere de novo `public/dados.json`, `public/mapas/`, `public/fotos/` e `public/pri
 ## Senha do relatório
 O relatório, o histórico e o download do cadastro pedem senha. A senha é o segredo **`RELATORIO_SENHA`**, que fica em
 Cloudflare → Workers & Pages → calha-norte-campo → **Settings → Variables and Secrets** (tipo **Secret**). Não fica no código.
+
+## Aba Alterações
+Com a mesma senha do relatório, a aba **Alterações** permite incluir pontos (tocando no mapa), mover pontos, editar textos,
+prioridade e fotos, e apagar serviços. As alterações ficam no banco D1 (tabela `site`) e as fotos novas na tabela `fotos`.
+Os números dos pontos seguem a urgência (P1 → P4 → A validar); empates mantêm a ordem anterior.
+O botão **Relatório → Baixar cadastro atualizado** gera o JSON para importar no HTML, já com as alterações e os concluídos.

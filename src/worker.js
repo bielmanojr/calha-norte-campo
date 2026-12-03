@@ -31,8 +31,53 @@ export default {
     if (!p.startsWith('/api/')) return env.ASSETS.fetch(request);
     try {
       if (p === '/api/status' && m === 'GET') {
-        const { results } = await (await db(env)).prepare('SELECT sid, done, nome, quando FROM checks').all();
-        return json(results);
+        const d = await db(env);
+        const [{ results }, row] = await Promise.all([d.prepare('SELECT sid, done, nome, quando FROM checks').all(), d.prepare("SELECT rev FROM site WHERE k = 'dados'").first()]);
+        const r = json(results); r.headers.set('x-rev', row ? row.rev : 'base'); r.headers.set('access-control-expose-headers', 'x-rev');
+        return r;
+      }
+      // dados do site (serviços e pontos): versão editada no banco ou, se ainda não houver, o arquivo original
+      if (p === '/api/dados' && m === 'GET') {
+        const row = await (await db(env)).prepare("SELECT v, rev FROM site WHERE k = 'dados'").first();
+        if (row) return new Response(row.v, { headers: { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store', 'x-rev': row.rev } });
+        const base = await env.ASSETS.fetch(new Request(new URL('/dados.json', url)));
+        return new Response(base.body, { headers: { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store', 'x-rev': 'base' } });
+      }
+      if (p === '/api/dados' && m === 'PUT') {
+        if (!(await senhaOk(request, env))) return negado(env);
+        const b = await readJson(request);
+        if (!b || !b.dados || !Array.isArray(b.dados.maps) || typeof b.dados.services !== 'object') return json({ erro: 'dados inválidos' }, 400);
+        const txt = JSON.stringify(b.dados);
+        if (txt.length > 1900000) return json({ erro: 'dados grandes demais' }, 413);
+        const d = await db(env);
+        const atual = await d.prepare("SELECT rev FROM site WHERE k = 'dados'").first();
+        const revAtual = atual ? atual.rev : 'base';
+        if (b.rev !== revAtual) return json({ erro: 'conflito', rev: revAtual }, 409);
+        const rev = new Date().toISOString() + '-' + Math.random().toString(36).slice(2, 7);
+        const nome = cleanName(b.nome) || 'Administrador';
+        await d.batch([
+          d.prepare("INSERT INTO site (k, v, rev) VALUES ('dados', ?1, ?2) ON CONFLICT(k) DO UPDATE SET v = ?1, rev = ?2").bind(txt, rev),
+          d.prepare('INSERT INTO historico (quando, nome, acao, sid) VALUES (?1, ?2, ?3, ?4)').bind(new Date().toISOString(), nome, 'alterou', String(b.resumo || '').slice(0, 200)),
+        ]);
+        return json({ ok: true, rev });
+      }
+      if (p === '/api/fotos' && m === 'POST') {
+        if (!(await senhaOk(request, env))) return negado(env);
+        const mime = (request.headers.get('content-type') || '').split(';')[0];
+        if (!/^image\/(jpeg|png|webp)$/.test(mime)) return json({ erro: 'formato de imagem não aceito' }, 415);
+        const buf = new Uint8Array(await request.arrayBuffer());
+        if (!buf.length || buf.length > 1400000) return json({ erro: 'imagem grande demais' }, 413);
+        let bin = ''; for (let i = 0; i < buf.length; i += 0x8000) bin += String.fromCharCode.apply(null, buf.subarray(i, i + 0x8000));
+        const id = crypto.randomUUID();
+        await (await db(env)).prepare('INSERT INTO fotos (id, mime, b64, criado) VALUES (?1, ?2, ?3, ?4)').bind(id, mime, btoa(bin), new Date().toISOString()).run();
+        return json({ ok: true, src: '/api/fotos/' + id });
+      }
+      const fm = p.match(/^\/api\/fotos\/([0-9a-f-]{36})$/);
+      if (fm && m === 'GET') {
+        const row = await (await db(env)).prepare('SELECT mime, b64 FROM fotos WHERE id = ?1').bind(fm[1]).first();
+        if (!row) return new Response('não encontrada', { status: 404 });
+        const bin = atob(row.b64); const out = new Uint8Array(bin.length); for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+        return new Response(out, { headers: { 'content-type': row.mime, 'cache-control': 'public, max-age=31536000, immutable' } });
       }
       if (p === '/api/relatorio/entrar' && m === 'POST') {
         const b = await readJson(request);

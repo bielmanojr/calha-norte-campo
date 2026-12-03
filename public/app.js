@@ -12,7 +12,7 @@ const GREEN = '#2e9e5b', TEAL = '#21533C';
 const TAGU = 0.767; // etiquetas do mapa geral em escala fixa (mesmo arranjo do PDF)
 const $ = (s, el = document) => el.querySelector(s);
 const app = $('#app');
-let D = null, ST = {}, NAME = '';
+let D = null, ST = {}, NAME = '', REV = 'base';
 let FILTRO = (() => { try { return localStorage.getItem('cn_filtro') || 'todos'; } catch { return 'todos'; } })();
 let BUSCA = '';
 const norm = s => String(s || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
@@ -46,16 +46,28 @@ async function api(path, opt) {
   if (!r.ok) throw new Error('HTTP ' + r.status);
   return r.json();
 }
+async function loadDados() {
+  try {
+    const r = await fetch('/api/dados', { cache: 'no-store' });
+    if (!r.ok) throw new Error(r.status);
+    REV = r.headers.get('x-rev') || 'base';
+    return await r.json();
+  } catch (e) { REV = 'base'; return fetch('dados.json').then(r => r.json()); }
+}
 async function loadStatus() {
   try {
-    const rows = await api('/api/status');
+    const resp = await fetch('/api/status', { cache: 'no-store' });
+    if (!resp.ok) throw new Error(resp.status);
+    const rows = await resp.json();
+    const rev = resp.headers.get('x-rev');
+    if (rev && rev !== REV && !location.hash.startsWith('#/editar')) { D = await loadDados(); ST = {}; }
     const m = {}; rows.forEach(r => { m[r.sid] = { done: !!r.done, by: r.nome, at: r.quando }; });
     const changed = JSON.stringify(m) !== JSON.stringify(ST);
     ST = m; if (changed && !(document.activeElement && document.activeElement.id === 'q')) render();
   } catch (e) { /* sem conexão: mantém o último estado */ }
 }
 async function setDone(sid, done) {
-  if (!NAME) { askName(); return; }
+  if (!NAME) { askName(false); return; }
   const prev = ST[sid];
   ST[sid] = { done, by: NAME, at: new Date().toISOString() };
   render();
@@ -105,7 +117,7 @@ async function mountMap(box, m, draw) {
   const layer = el('g', { class: 'overlay' }, svg);
   const paint = () => { layer.innerHTML = ''; draw(layer, ppu(svg, m)); };
   requestAnimationFrame(paint);
-  svg.addEventListener('click', ev => { const g = ev.target.closest('[data-go]'); if (g) location.hash = g.getAttribute('data-go'); });
+  svg.addEventListener('click', ev => { const g = ev.target.closest('[data-go]'); if (g && g.getAttribute('data-go')) location.hash = g.getAttribute('data-go'); });
   box._paint = paint;
 }
 
@@ -155,7 +167,7 @@ async function viewHome() {
     }).join('')}</div>
     <div class="sechead"><h2 class="sec">Pontos no pátio</h2>${filterBar()}</div>
     <div id="yard">${listHtml(m, m.points)}</div>
-    <div class="row" style="margin-top:18px"><a class="btn" href="#/relatorio">🔒 Relatório e histórico</a></div>
+    <div class="row" style="margin-top:18px"><a class="btn" href="#/relatorio">🔒 Relatório e histórico</a><a class="btn" href="#/editar">🔒 Alterações</a></div>
     <p class="foot">${esc(D.versao)} · prioridades preliminares, sujeitas à validação técnica.</p>
     </div>`;
   const showResults = () => {
@@ -310,13 +322,14 @@ async function viewPoint(mid, n) {
 }
 
 let SENHA = (() => { try { return sessionStorage.getItem('cn_rel') || ''; } catch { return ''; } })();
-function viewReportLogin(msg) {
+function viewReportLogin(msg, after, titulo) {
+  after = after || viewReport; titulo = titulo || 'Relatório e histórico';
   app.innerHTML = `
-    <div class="crumbs"><a href="#/">Mapa geral</a> › Relatório</div>
-    <h1>Relatório e histórico</h1>
+    <div class="crumbs"><a href="#/">Mapa geral</a> › ${esc(titulo)}</div>
+    <h1>${esc(titulo)}</h1>
     <form class="lock" id="relForm">
       <div class="lock-ic" aria-hidden="true">🔒</div>
-      <p>Área restrita. Digite a senha do relatório.</p>
+      <p>Área restrita. Digite a senha do administrador.</p>
       <input id="relSenha" type="password" autocomplete="current-password" placeholder="Senha" required>
       ${msg ? `<p class="err">${esc(msg)}</p>` : ''}
       <button class="btn primary big" type="submit">Entrar</button>
@@ -328,10 +341,10 @@ function viewReportLogin(msg) {
     const senha = $('#relSenha').value;
     try {
       const r = await fetch('/api/relatorio/entrar', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ senha }) });
-      if (r.ok) { SENHA = senha; try { sessionStorage.setItem('cn_rel', senha); } catch {} viewReport(); return; }
+      if (r.ok) { SENHA = senha; try { sessionStorage.setItem('cn_rel', senha); } catch {} after(); return; }
       const j = await r.json().catch(() => ({}));
-      viewReportLogin(r.status === 401 ? 'Senha incorreta.' : (j.erro || 'Não foi possível entrar.'));
-    } catch { viewReportLogin('Sem conexão. Tente de novo.'); }
+      viewReportLogin(r.status === 401 ? 'Senha incorreta.' : (j.erro || 'Não foi possível entrar.'), after, titulo);
+    } catch { viewReportLogin('Sem conexão. Tente de novo.', after, titulo); }
   };
 }
 async function viewReport() {
@@ -368,7 +381,7 @@ async function viewReport() {
     <h2 class="sec">Histórico (entradas e marcações)</h2>
     ${hist.length ? `<div class="tblwrap"><table><thead><tr><th>Quando</th><th>Quem</th><th>O que fez</th></tr></thead><tbody>${hist.map(h => {
       const s = h.sid && D.services[h.sid];
-      const what = h.acao === 'entrada' ? 'Entrou no site' : (h.acao === 'concluiu' ? 'Marcou concluído: ' : 'Desfez concluído: ') + (s ? s.title : (h.sid || ''));
+      const what = h.acao === 'entrada' ? 'Entrou no site' : h.acao === 'alterou' ? 'Alterou o cadastro: ' + (h.sid || '') : (h.acao === 'concluiu' ? 'Marcou concluído: ' : 'Desfez concluído: ') + (s ? s.title : (h.sid || ''));
       return `<tr><td>${fmt(h.quando)}</td><td>${esc(h.nome)}</td><td>${esc(what)}</td></tr>`; }).join('')}</tbody></table></div>` : '<div class="empty">Nenhum registro ainda.</div>'}`;
   $('#sair').onclick = () => { SENHA = ''; try { sessionStorage.removeItem('cn_rel'); } catch {} location.hash = '#/'; };
   $('#csv').onclick = () => {
@@ -380,12 +393,9 @@ async function viewReport() {
   $('#cad').onclick = async () => {
     const btn = $('#cad'); btn.disabled = true; btn.textContent = 'Preparando…';
     try {
-      const cad = await fetch('/privado/cadastro-base.json', { headers: { 'x-senha': SENHA } }).then(r => { if (!r.ok) throw new Error(r.status); return r.json(); });
-      let n = 0;
-      cad.services.forEach(s => { const st = ST[s.id]; if (st && st.done && s.status !== 'Concluído') { s.status = 'Concluído'; n++; } });
-      cad.exportedAt = new Date().toISOString();
+      const { cad, resumo } = await exportarCadastro();
       download(new Blob([JSON.stringify(cad)], { type: 'application/json' }), `Calha_Norte_Cadastro_${stamp()}.json`);
-      toast(`${n} serviço(s) passaram para Concluído no arquivo.`);
+      toast(resumo);
     } catch (e) { toast('Não foi possível gerar o cadastro.'); }
     btn.disabled = false; btn.textContent = 'Baixar cadastro atualizado (para o HTML)';
   };
@@ -396,17 +406,32 @@ function download(blob, name) { const a = document.createElement('a'); a.href = 
 function openPhoto(src) { const lb = $('#lightbox'); $('img', lb).src = src; lb.hidden = false; }
 $('#lightbox').addEventListener('click', () => { $('#lightbox').hidden = true; });
 
-// ---------- nome ----------
-function askName() { const d = $('#nameDlg'); $('#nameInput').value = NAME; d.showModal(); setTimeout(() => $('#nameInput').focus(), 50); }
-$('#nameForm').addEventListener('submit', () => {
+// ---------- nome (tela de entrada) ----------
+function lockScroll(on) {
+  document.documentElement.classList.toggle('gate-open', on);
+  document.body.classList.toggle('gate-open', on);
+}
+function askName(animar) {
+  const g = $('#gate');
+  g.classList.toggle('anim', !!animar && !matchMedia('(prefers-reduced-motion: reduce)').matches);
+  g.classList.toggle('static', !animar);
+  $('#nameInput').value = NAME;
+  $('#gateCancel').hidden = !NAME;
+  g.hidden = false; lockScroll(true);
+  setTimeout(() => $('#nameInput').focus({ preventScroll: true }), animar ? 2600 : 60);
+}
+function closeGate() { $('#gate').hidden = true; lockScroll(false); }
+$('#nameForm').addEventListener('submit', e => {
+  e.preventDefault();
   const v = $('#nameInput').value.trim().replace(/\s+/g, ' ').slice(0, 60); if (!v) return;
   const changed = v !== NAME; NAME = v;
   try { localStorage.setItem('cn_nome', v); } catch {}
   if (changed) { try { sessionStorage.setItem('cn_entrada', ''); } catch {} registerEntry(); }
-  topbar();
+  $('#nameInput').blur(); closeGate(); topbar();
 });
-$('#nameDlg').addEventListener('cancel', e => { if (!NAME) e.preventDefault(); });
-$('#who').addEventListener('click', askName);
+$('#gateCancel').addEventListener('click', closeGate);
+$('#gate').addEventListener('touchmove', e => { if (e.target.tagName !== 'INPUT') e.preventDefault(); }, { passive: false });
+$('#who').addEventListener('click', () => askName(false));
 function registerEntry() {
   try { if (sessionStorage.getItem('cn_entrada') === NAME) return; sessionStorage.setItem('cn_entrada', NAME); } catch {}
   fetch('/api/entrada', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ nome: NAME }) }).catch(() => {});
@@ -422,6 +447,7 @@ async function render() {
   if (h[0] === 'm') await viewPlan(h[1]);
   else if (h[0] === 'p') await viewPoint(h[1], h[2]);
   else if (h[0] === 'relatorio') await viewReport();
+  else if (h[0] === 'editar') await viewEditor(h.slice(1));
   else await viewHome();
   if (token === rendering && render._same) window.scrollTo(0, keep);
 }
@@ -431,9 +457,10 @@ document.addEventListener('visibilitychange', () => { if (!document.hidden) load
 
 (async function init() {
   try { NAME = localStorage.getItem('cn_nome') || ''; } catch {}
-  D = await fetch('dados.json').then(r => r.json());
+  if (!NAME) askName(true);
+  D = await loadDados();
   await loadStatus();
   render._same = false; await render(); render._same = true;
-  if (!NAME) askName(); else registerEntry();
+  if (NAME) registerEntry();
   setInterval(() => { if (!document.hidden) { render._same = true; loadStatus(); } }, 20000);
 })();
