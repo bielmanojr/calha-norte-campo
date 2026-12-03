@@ -21,3 +21,7 @@ Com a mesma senha do relatório, a aba **Alterações** permite incluir pontos (
 prioridade e fotos, e apagar serviços. As alterações ficam no banco D1 (tabela `site`) e as fotos novas na tabela `fotos`.
 Os números dos pontos seguem a urgência (P1 → P4 → A validar); empates mantêm a ordem anterior.
 O botão **Relatório → Baixar cadastro atualizado** gera o JSON para importar no HTML, já com as alterações e os concluídos.
+
+## Publicação no Cloudflare Pages (endereço sem o nome da conta)
+O mesmo repositório também roda no **Cloudflare Pages** (`functions/` reaproveita `src/worker.js`):
+Build command vazio · Build output directory `public` · Binding D1 `DB` → `calha-norte-campo` · Secret `RELATORIO_SENHA`.
