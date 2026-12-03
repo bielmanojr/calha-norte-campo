@@ -61,24 +61,69 @@ async function loadStatus() {
     const rows = await resp.json();
     const rev = resp.headers.get('x-rev');
     if (rev && rev !== REV && !location.hash.startsWith('#/editar')) { D = await loadDados(); ST = {}; }
-    const m = {}; rows.forEach(r => { m[r.sid] = { done: !!r.done, by: r.nome, at: r.quando }; });
+    const m = {}; rows.forEach(r => { m[r.sid] = { done: !!r.done, by: r.nome, at: r.quando, foto: r.foto || null }; });
     const changed = JSON.stringify(m) !== JSON.stringify(ST);
     ST = m; if (changed && !(document.activeElement && document.activeElement.id === 'q')) render();
   } catch (e) { /* sem conexão: mantém o último estado */ }
 }
+async function shrinkImage(file) {
+  const bmp = await createImageBitmap(file, { imageOrientation: 'from-image' }).catch(() => createImageBitmap(file));
+  const k = Math.min(1, 1600 / Math.max(bmp.width, bmp.height));
+  const c = document.createElement('canvas'); c.width = Math.round(bmp.width * k); c.height = Math.round(bmp.height * k);
+  c.getContext('2d').drawImage(bmp, 0, 0, c.width, c.height);
+  let q = 0.8, blob;
+  do { blob = await new Promise(r => c.toBlob(r, 'image/jpeg', q)); q -= 0.1; } while (blob.size > 1300000 && q > 0.35);
+  return { blob, w: c.width, h: c.height };
+}
+
+// Concluir exige uma foto do serviço pronto; desfazer apaga a foto e volta a pendente.
+let PROOF = null;
 async function setDone(sid, done) {
   if (!NAME) { askName(false); return; }
+  if (done) { pickProof(sid); return; }
   const prev = ST[sid];
-  ST[sid] = { done, by: NAME, at: new Date().toISOString() };
+  ST[sid] = { done: false, by: NAME, at: new Date().toISOString(), foto: null };
   render();
   try {
-    await api('/api/check', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ sid, done, nome: NAME }) });
-    toast(done ? 'Marcado como concluído ✓' : 'Marcação desfeita');
+    await api('/api/check', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ sid, done: false, nome: NAME }) });
+    toast('Marcação desfeita. A foto de comprovação foi apagada.');
   } catch (e) {
     if (prev) ST[sid] = prev; else delete ST[sid];
     render(); toast('Não foi possível salvar. Verifique a internet e tente de novo.');
   }
 }
+function pickProof(sid) {
+  const inp = $('#proofInput'); inp.value = '';
+  inp.onchange = async () => {
+    const f = inp.files && inp.files[0]; if (!f) return;
+    try { const img = await shrinkImage(f); PROOF = { sid, ...img, url: URL.createObjectURL(img.blob) }; showProof(); }
+    catch (e) { toast('Não foi possível abrir a foto. Tente de novo.'); }
+  };
+  inp.click();
+}
+function showProof() {
+  const box = $('#proof'); $('#proofImg').src = PROOF.url; $('#proofTitle').textContent = svc(PROOF.sid).title;
+  $('#proofMsg').textContent = ''; $('#proofOk').disabled = false; $('#proofOk').textContent = 'Confirmar conclusão';
+  box.hidden = false; lockScroll(true);
+}
+function closeProof() { $('#proof').hidden = true; lockScroll(false); if (PROOF) URL.revokeObjectURL(PROOF.url); PROOF = null; }
+$('#proofCancel').onclick = closeProof;
+$('#proofRetake').onclick = () => { const sid = PROOF.sid; closeProof(); pickProof(sid); };
+$('#proofOk').onclick = async () => {
+  const P = PROOF; if (!P) return;
+  const btn = $('#proofOk'); btn.disabled = true; btn.textContent = 'Enviando foto…';
+  try {
+    const fd = new FormData(); fd.append('sid', P.sid); fd.append('nome', NAME); fd.append('foto', P.blob, 'comprovante.jpg');
+    const r = await fetch('/api/check', { method: 'POST', body: fd });
+    const j = await r.json().catch(() => ({}));
+    if (!r.ok) throw new Error(j.erro || r.status);
+    ST[P.sid] = { done: true, by: NAME, at: j.quando, foto: j.foto };
+    closeProof(); render(); toast('Concluído com foto ✓');
+  } catch (e) {
+    btn.disabled = false; btn.textContent = 'Tentar de novo';
+    $('#proofMsg').textContent = 'Não foi possível enviar. Verifique a internet.';
+  }
+};
 
 // ---------- interface comum ----------
 let toastT;
@@ -288,8 +333,9 @@ async function viewPoint(mid, n) {
     let action;
     if (done) {
       const who = st && st.by ? `por <b>${esc(st.by)}</b> em ${fmt(st.at)}` : 'no cadastro';
-      action = `<div class="donebox">✓ Concluído ${who}</div><div class="row"><button class="btn" data-undo="${sid}">Desfazer</button></div>`;
-    } else action = `<div class="row"><button class="btn primary big" data-done="${sid}">Marcar como concluído</button></div>`;
+      const ph = st && st.foto ? `<button type="button" class="proofthumb" data-photo="/api/fotos/${esc(st.foto)}" aria-label="Ver foto de comprovação"><img src="/api/fotos/${esc(st.foto)}" alt="Foto de comprovação"><span>Foto de comprovação</span></button>` : '';
+      action = `<div class="donebox">✓ Concluído ${who}${ph}</div><div class="row"><button class="btn" data-undo="${sid}">Desfazer</button></div>`;
+    } else action = `<div class="row"><button class="btn primary big" data-done="${sid}">📷 Concluir com foto</button></div><p class="hint">Para concluir, tire uma foto do serviço pronto.</p>`;
     return `<div class="svc">${multi ? `<div class="crumbs">Serviço ${i + 1} de ${p.services.length}</div>` : ''}${chip(s.priority)}
       <h3>${esc(s.title)}</h3>${sections.map(([h, t]) => `<div class="lbl">${h}</div><p>${esc(t)}</p>`).join('')}${action}</div>`;
   }).join('');
@@ -313,7 +359,7 @@ async function viewPoint(mid, n) {
       ${next ? `<a class="btn" href="#/p/${m.id}/${next.n}">Ponto ${next.n} ›</a>` : ''}
     </div>`;
   app.querySelectorAll('[data-done]').forEach(b => b.onclick = () => setDone(b.dataset.done, true));
-  app.querySelectorAll('[data-undo]').forEach(b => b.onclick = () => { if (confirm('Desfazer a marcação de concluído deste serviço?')) setDone(b.dataset.undo, false); });
+  app.querySelectorAll('[data-undo]').forEach(b => b.onclick = () => { if (confirm('Desfazer a conclusão? A foto de comprovação será apagada e o serviço volta a ficar pendente.')) setDone(b.dataset.undo, false); });
   app.querySelectorAll('[data-photo]').forEach(b => b.onclick = () => openPhoto(b.dataset.photo));
   await mountMap($('#mbox'), m, (layer, u) => {
     m.points.filter(o => o !== p).forEach(o => el('circle', { cx: o.x, cy: o.y, r: 5 / u, fill: '#b8c0bb' }, layer));
@@ -368,7 +414,7 @@ async function viewReport() {
     const b = D.buildings.find(x => x.id === m.building);
     rows.push({ local: m.id === 'modelo-porto' ? 'Pátio' : (b.name + (m.floor ? ' · ' + m.floor : '')), ponto: p.n + (p.name ? ' · ' + p.name : ''),
       codigo: s.code || '', servico: s.title, prioridade: pri(s.priority).n, situacao: done ? 'Concluído' : 'Não concluído',
-      por: st && st.done ? st.by : '', quando: st && st.done ? fmt(st.at) : '' });
+      por: st && st.done ? st.by : '', quando: st && st.done ? fmt(st.at) : '', foto: st && st.done && st.foto ? '/api/fotos/' + st.foto : '' });
   })));
   const nd = rows.filter(r => r.situacao === 'Concluído').length;
   app.innerHTML = `
@@ -381,8 +427,8 @@ async function viewReport() {
       <button class="btn" id="cad">Baixar cadastro atualizado (para o HTML)</button>
     </div>
     <h2 class="sec">Situação dos serviços</h2>
-    <div class="tblwrap"><table><thead><tr><th>Local</th><th>Ponto</th><th>Serviço</th><th>Prioridade</th><th>Situação</th><th>Quem marcou</th><th>Quando</th></tr></thead>
-    <tbody>${rows.map(r => `<tr><td>${esc(r.local)}</td><td>${esc(r.ponto)}</td><td>${esc(r.servico)}</td><td>${esc(r.prioridade)}</td><td class="${r.situacao === 'Concluído' ? 'ok' : ''}">${r.situacao}</td><td>${esc(r.por)}</td><td>${esc(r.quando)}</td></tr>`).join('')}</tbody></table></div>
+    <div class="tblwrap"><table><thead><tr><th>Local</th><th>Ponto</th><th>Serviço</th><th>Prioridade</th><th>Situação</th><th>Quem marcou</th><th>Quando</th><th>Comprovação</th></tr></thead>
+    <tbody>${rows.map(r => `<tr><td>${esc(r.local)}</td><td>${esc(r.ponto)}</td><td>${esc(r.servico)}</td><td>${esc(r.prioridade)}</td><td class="${r.situacao === 'Concluído' ? 'ok' : ''}">${r.situacao}</td><td>${esc(r.por)}</td><td>${esc(r.quando)}</td><td>${r.foto ? `<a href="#" data-photo="${esc(r.foto)}">ver foto</a>` : ''}</td></tr>`).join('')}</tbody></table></div>
     <div class="sechead"><h2 class="sec">Histórico (entradas, marcações e alterações)</h2>
       <div class="seg" role="group" aria-label="Período">${[['31', '31 dias'], ['90', '90 dias'], ['tudo', 'Tudo']].map(([k, l]) => `<button type="button" data-dias="${k}" class="${HDIAS === k ? 'on' : ''}">${l}</button>`).join('')}</div></div>
     <p class="hint" style="margin:-2px 2px 8px">Nada é apagado: o registro completo fica guardado. ${hist.length} registro${hist.length === 1 ? '' : 's'} no período.</p>
@@ -393,10 +439,11 @@ async function viewReport() {
     const lines = [['Quando', 'Quem', 'O que fez'], ...hist.map(h => [fmt(h.quando), h.nome, histWhat(h)])].map(r => r.map(v => '"' + String(v).replace(/"/g, '""') + '"').join(';'));
     download(new Blob(['\ufeff' + lines.join('\r\n')], { type: 'text/csv;charset=utf-8' }), `Calha_Norte_Historico_${stamp()}.csv`);
   };
+  app.querySelectorAll('[data-photo]').forEach(b => b.onclick = ev => { ev.preventDefault(); openPhoto(b.dataset.photo); });
   $('#sair').onclick = () => { SENHA = ''; try { sessionStorage.removeItem('cn_rel'); } catch {} location.hash = '#/'; };
   $('#csv').onclick = () => {
-    const head = ['Local', 'Ponto', 'Código', 'Serviço', 'Prioridade', 'Situação', 'Quem marcou', 'Quando'];
-    const lines = [head, ...rows.map(r => [r.local, r.ponto, r.codigo, r.servico, r.prioridade, r.situacao, r.por, r.quando])]
+    const head = ['Local', 'Ponto', 'Código', 'Serviço', 'Prioridade', 'Situação', 'Quem marcou', 'Quando', 'Foto de comprovação'];
+    const lines = [head, ...rows.map(r => [r.local, r.ponto, r.codigo, r.servico, r.prioridade, r.situacao, r.por, r.quando, r.foto ? location.origin + r.foto : ''])]
       .map(a => a.map(v => '"' + String(v).replace(/"/g, '""') + '"').join(';'));
     download(new Blob(['﻿' + lines.join('\r\n')], { type: 'text/csv;charset=utf-8' }), `Calha_Norte_Relatorio_${stamp()}.csv`);
   };

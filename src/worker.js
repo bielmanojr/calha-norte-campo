@@ -32,7 +32,7 @@ export default {
     try {
       if (p === '/api/status' && m === 'GET') {
         const d = await db(env);
-        const [{ results }, row] = await Promise.all([d.prepare('SELECT sid, done, nome, quando FROM checks').all(), d.prepare("SELECT rev FROM site WHERE k = 'dados'").first()]);
+        const [{ results }, row] = await Promise.all([d.prepare('SELECT sid, done, nome, quando, foto FROM checks').all(), d.prepare("SELECT rev FROM site WHERE k = 'dados'").first()]);
         const r = json(results); r.headers.set('x-rev', row ? row.rev : 'base'); r.headers.set('access-control-expose-headers', 'x-rev');
         return r;
       }
@@ -92,16 +92,44 @@ export default {
         const desde = new Date(Date.now() - dias * 86400000).toISOString();
         return json((await d.prepare('SELECT quando, nome, acao, sid FROM historico WHERE quando >= ?1 ORDER BY id DESC').bind(desde).all()).results);
       }
+      // concluir exige foto (multipart: sid, nome, foto); desfazer apaga a foto e volta a pendente (JSON: sid, nome, done:false)
       if (p === '/api/check' && m === 'POST') {
-        const b = await readJson(request); if (!b) return json({ erro: 'corpo inválido' }, 400);
-        const nome = cleanName(b.nome), sid = b.sid, done = !!b.done;
+        const ct = request.headers.get('content-type') || '';
+        let sid, nome, done, foto = null;
+        if (ct.startsWith('multipart/form-data')) {
+          const f = await request.formData().catch(() => null); if (!f) return json({ erro: 'corpo inválido' }, 400);
+          sid = f.get('sid'); nome = cleanName(f.get('nome')); done = true; foto = f.get('foto');
+        } else {
+          const b = await readJson(request); if (!b) return json({ erro: 'corpo inválido' }, 400);
+          sid = b.sid; nome = cleanName(b.nome); done = !!b.done;
+        }
         if (!nome) return json({ erro: 'informe o nome' }, 400);
         if (!validSid(sid)) return json({ erro: 'serviço inválido' }, 400);
-        const quando = new Date().toISOString(); const d = await db(env);
+        const d = await db(env); const quando = new Date().toISOString();
+        const antes = await d.prepare('SELECT foto FROM checks WHERE sid = ?1').bind(sid).first();
+        const apagarAntiga = antes && antes.foto ? [d.prepare('DELETE FROM fotos WHERE id = ?1').bind(antes.foto)] : [];
+        if (done) {
+          if (!foto || typeof foto === 'string') return json({ erro: 'tire uma foto do serviço concluído' }, 400);
+          const mime = (foto.type || '').split(';')[0];
+          if (!/^image\/(jpeg|png|webp)$/.test(mime)) return json({ erro: 'formato de imagem não aceito' }, 415);
+          const buf = new Uint8Array(await foto.arrayBuffer());
+          if (!buf.length || buf.length > 1400000) return json({ erro: 'foto grande demais' }, 413);
+          let bin = ''; for (let i = 0; i < buf.length; i += 0x8000) bin += String.fromCharCode.apply(null, buf.subarray(i, i + 0x8000));
+          const fid = crypto.randomUUID();
+          await d.batch([
+            ...apagarAntiga,
+            d.prepare('INSERT INTO fotos (id, mime, b64, criado) VALUES (?1, ?2, ?3, ?4)').bind(fid, mime, btoa(bin), quando),
+            d.prepare('INSERT INTO checks (sid, done, nome, quando, foto) VALUES (?1, 1, ?2, ?3, ?4) ON CONFLICT(sid) DO UPDATE SET done = 1, nome = ?2, quando = ?3, foto = ?4')
+              .bind(sid, nome, quando, fid),
+            d.prepare('INSERT INTO historico (quando, nome, acao, sid) VALUES (?1, ?2, ?3, ?4)').bind(quando, nome, 'concluiu', sid),
+          ]);
+          return json({ ok: true, quando, foto: fid });
+        }
         await d.batch([
-          d.prepare('INSERT INTO checks (sid, done, nome, quando) VALUES (?1, ?2, ?3, ?4) ON CONFLICT(sid) DO UPDATE SET done = ?2, nome = ?3, quando = ?4')
-            .bind(sid, done ? 1 : 0, nome, quando),
-          d.prepare('INSERT INTO historico (quando, nome, acao, sid) VALUES (?1, ?2, ?3, ?4)').bind(quando, nome, done ? 'concluiu' : 'desfez', sid),
+          ...apagarAntiga,
+          d.prepare('INSERT INTO checks (sid, done, nome, quando, foto) VALUES (?1, 0, ?2, ?3, NULL) ON CONFLICT(sid) DO UPDATE SET done = 0, nome = ?2, quando = ?3, foto = NULL')
+            .bind(sid, nome, quando),
+          d.prepare('INSERT INTO historico (quando, nome, acao, sid) VALUES (?1, ?2, ?3, ?4)').bind(quando, nome, 'desfez', sid),
         ]);
         return json({ ok: true, quando });
       }

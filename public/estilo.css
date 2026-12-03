@@ -195,3 +195,14 @@ body.gate-open{position:fixed;inset:0;width:100%;touch-action:none}
 @keyframes cnWipe{to{clip-path:inset(0 0 0 0)}}
 @keyframes cnUp{to{opacity:1;transform:none}}
 @media (prefers-reduced-motion:reduce){.gate.anim *{animation:none!important;opacity:1!important;transform:none!important;clip-path:none!important;fill-opacity:1!important;stroke-dashoffset:0!important}}
+
+/* ---------- foto de comprovação ---------- */
+.proof{position:fixed;inset:0;z-index:90;background:rgba(26,34,31,.86);display:flex;align-items:center;justify-content:center;padding:max(14px,env(safe-area-inset-top)) 14px max(14px,env(safe-area-inset-bottom));overscroll-behavior:none}
+.proof[hidden]{display:none}
+.proof-card{background:#fff;border-radius:16px;padding:16px;width:100%;max-width:460px;max-height:100%;overflow:auto;display:flex;flex-direction:column;gap:10px}
+.proof-card h2{font-family:var(--title);margin:0;font-size:19px}
+.proof-svc{margin:0;color:var(--muted);font-size:14px}
+.proof-card img{width:100%;max-height:52vh;object-fit:contain;background:#eef0ed;border-radius:10px}
+.proof-msg{margin:0;color:#b3261e;font-weight:600;min-height:0}
+.proofthumb{display:flex;align-items:center;gap:10px;margin-top:10px;border:0;background:#fff;border-radius:10px;padding:6px;cursor:zoom-in;width:100%;text-align:left;color:var(--cn-folha);font:inherit;font-weight:700}
+.proofthumb img{width:64px;height:64px;object-fit:cover;border-radius:8px;display:block}

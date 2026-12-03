@@ -173,16 +173,6 @@ function svcForm(sid, s, i, total, opts) {
   </div>`;
 }
 
-async function shrinkImage(file) {
-  const bmp = await createImageBitmap(file, { imageOrientation: 'from-image' }).catch(() => createImageBitmap(file));
-  const k = Math.min(1, 1600 / Math.max(bmp.width, bmp.height));
-  const c = document.createElement('canvas'); c.width = Math.round(bmp.width * k); c.height = Math.round(bmp.height * k);
-  c.getContext('2d').drawImage(bmp, 0, 0, c.width, c.height);
-  let q = 0.8, blob;
-  do { blob = await new Promise(r => c.toBlob(r, 'image/jpeg', q)); q -= 0.1; } while (blob.size > 1300000 && q > 0.35);
-  return { blob, w: c.width, h: c.height };
-}
-
 async function uploadPhotos(inp, dr, sid, mid) {
   const files = [...inp.files]; if (!files.length) return;
   const msg = $('#up-' + sid); let ok = 0;
@@ -291,7 +281,10 @@ async function exportarCadastro() {
           }
           if (v.fotosEditadas || antes !== JSON.stringify([s.priority, s.position, s.description, s.task])) atualizados++;
         }
-        if (ST[sid] && ST[sid].done && s.status !== 'Concluído') { s.status = 'Concluído'; concluidos++; }
+        if (ST[sid] && ST[sid].done && s.status !== 'Concluído') {
+          s.status = 'Concluído'; concluidos++;
+          if (ST[sid].foto) { try { s.photos.push(await toDataUrl('/api/fotos/' + ST[sid].foto)); } catch (e) {} }
+        }
       }
     }
   }

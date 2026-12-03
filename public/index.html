@@ -32,6 +32,17 @@
   <button class="lb-close" type="button" aria-label="Fechar foto">✕</button>
   <img alt="">
 </div>
+<input type="file" id="proofInput" accept="image/*" capture="environment" hidden>
+<div class="proof" id="proof" hidden role="dialog" aria-modal="true" aria-labelledby="proofH">
+  <div class="proof-card">
+    <h2 id="proofH">Confirmar conclusão</h2>
+    <p class="proof-svc" id="proofTitle"></p>
+    <img id="proofImg" alt="Foto do serviço concluído">
+    <p class="proof-msg" id="proofMsg"></p>
+    <button type="button" class="btn primary big" id="proofOk">Confirmar conclusão</button>
+    <div class="row" style="justify-content:space-between"><button type="button" class="btn" id="proofRetake">📷 Tirar outra</button><button type="button" class="btn" id="proofCancel">Cancelar</button></div>
+  </div>
+</div>
 <div class="gate" id="gate" hidden role="dialog" aria-modal="true" aria-labelledby="gateTitle">
   <div class="gate-inner">
     <svg class="gate-icon" viewBox="0 0 2480 1911" aria-hidden="true"><path pathLength="1" d="M1018.27 1910.85L1653.94 1273.53H1074.86C983.322 1273.53 902.07 1306.79 836.779 1372.17L554.26 1656.6H254.852V1107.95L725.362 637.051H115.686C70.7793 681.992 45.5873 707.204 0.668504 752.145L0 1863.64L47.2879 1911L1018.27 1910.84V1910.85ZM1361.05 0.15266L725.385 637.474H1304.46C1396 637.474 1477.25 604.205 1542.54 538.832L1825.06 254.402H2124.47V803.051L1653.96 1273.95H2263.64C2308.54 1229.01 2333.74 1203.8 2378.65 1158.86L2379.32 47.3599C2360.85 28.8645 2350.51 18.4954 2332.03 0L1361.05 0.164403V0.15266Z"/></svg>
