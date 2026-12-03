@@ -130,3 +130,9 @@ main{overflow-x:clip}
 .crumbs a{color:var(--cn-folha);font-weight:600}
 .bar b{background:var(--cn-folha)}
 @media (max-width:420px){ .brand img{height:14px} .who{max-width:120px;padding:6px 10px} }
+
+.lock{max-width:380px;margin:18px auto;background:#fff;border:1px solid var(--line);border-radius:14px;padding:22px;text-align:center}
+.lock-ic{font-size:30px}
+.lock p{color:var(--muted);margin:6px 0 14px}
+.lock input{width:100%;font:inherit;font-size:17px;padding:12px;border:1.5px solid var(--line);border-radius:10px;margin-bottom:12px}
+.lock .err{color:#b3261e;font-weight:600;margin:-4px 0 12px}

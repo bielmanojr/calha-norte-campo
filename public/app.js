@@ -155,7 +155,7 @@ async function viewHome() {
     }).join('')}</div>
     <div class="sechead"><h2 class="sec">Pontos no pátio</h2>${filterBar()}</div>
     <div id="yard">${listHtml(m, m.points)}</div>
-    <div class="row" style="margin-top:18px"><a class="btn" href="#/relatorio">Relatório e histórico</a></div>
+    <div class="row" style="margin-top:18px"><a class="btn" href="#/relatorio">🔒 Relatório e histórico</a></div>
     <p class="foot">${esc(D.versao)} · prioridades preliminares, sujeitas à validação técnica.</p>
     </div>`;
   const showResults = () => {
@@ -309,10 +309,41 @@ async function viewPoint(mid, n) {
   });
 }
 
+let SENHA = (() => { try { return sessionStorage.getItem('cn_rel') || ''; } catch { return ''; } })();
+function viewReportLogin(msg) {
+  app.innerHTML = `
+    <div class="crumbs"><a href="#/">Mapa geral</a> › Relatório</div>
+    <h1>Relatório e histórico</h1>
+    <form class="lock" id="relForm">
+      <div class="lock-ic" aria-hidden="true">🔒</div>
+      <p>Área restrita. Digite a senha do relatório.</p>
+      <input id="relSenha" type="password" autocomplete="current-password" placeholder="Senha" required>
+      ${msg ? `<p class="err">${esc(msg)}</p>` : ''}
+      <button class="btn primary big" type="submit">Entrar</button>
+    </form>`;
+  setTimeout(() => $('#relSenha') && $('#relSenha').focus(), 50);
+  $('#relForm').onsubmit = async e => {
+    e.preventDefault();
+    const btn = $('#relForm button'); btn.disabled = true; btn.textContent = 'Conferindo…';
+    const senha = $('#relSenha').value;
+    try {
+      const r = await fetch('/api/relatorio/entrar', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ senha }) });
+      if (r.ok) { SENHA = senha; try { sessionStorage.setItem('cn_rel', senha); } catch {} viewReport(); return; }
+      const j = await r.json().catch(() => ({}));
+      viewReportLogin(r.status === 401 ? 'Senha incorreta.' : (j.erro || 'Não foi possível entrar.'));
+    } catch { viewReportLogin('Sem conexão. Tente de novo.'); }
+  };
+}
 async function viewReport() {
+  if (!SENHA) return viewReportLogin();
   app.innerHTML = `<div class="crumbs"><a href="#/">Mapa geral</a> › Relatório</div><h1>Relatório e histórico</h1><p class="sub">Carregando…</p>`;
   let hist = [];
-  try { await loadStatus(); hist = await api('/api/historico'); } catch (e) { toast('Sem conexão para carregar o histórico.'); }
+  try {
+    await loadStatus();
+    const r = await fetch('/api/historico', { headers: { 'x-senha': SENHA } });
+    if (r.status === 401 || r.status === 503) { SENHA = ''; try { sessionStorage.removeItem('cn_rel'); } catch {} return viewReportLogin('Digite a senha novamente.'); }
+    hist = await r.json();
+  } catch (e) { toast('Sem conexão para carregar o histórico.'); }
   const rows = [];
   D.maps.forEach(m => m.points.forEach(p => p.services.forEach(sid => {
     const s = svc(sid), st = ST[sid], done = svcDone(sid);
@@ -328,6 +359,7 @@ async function viewReport() {
     <p class="sub">${nd} de ${rows.length} serviços concluídos.</p>
     <div class="row">
       <button class="btn primary" id="csv">Baixar planilha (CSV)</button>
+      <button class="btn" id="sair" type="button">Sair do relatório</button>
       <button class="btn" id="cad">Baixar cadastro atualizado (para o HTML)</button>
     </div>
     <h2 class="sec">Situação dos serviços</h2>
@@ -338,6 +370,7 @@ async function viewReport() {
       const s = h.sid && D.services[h.sid];
       const what = h.acao === 'entrada' ? 'Entrou no site' : (h.acao === 'concluiu' ? 'Marcou concluído: ' : 'Desfez concluído: ') + (s ? s.title : (h.sid || ''));
       return `<tr><td>${fmt(h.quando)}</td><td>${esc(h.nome)}</td><td>${esc(what)}</td></tr>`; }).join('')}</tbody></table></div>` : '<div class="empty">Nenhum registro ainda.</div>'}`;
+  $('#sair').onclick = () => { SENHA = ''; try { sessionStorage.removeItem('cn_rel'); } catch {} location.hash = '#/'; };
   $('#csv').onclick = () => {
     const head = ['Local', 'Ponto', 'Código', 'Serviço', 'Prioridade', 'Situação', 'Quem marcou', 'Quando'];
     const lines = [head, ...rows.map(r => [r.local, r.ponto, r.codigo, r.servico, r.prioridade, r.situacao, r.por, r.quando])]
@@ -347,7 +380,7 @@ async function viewReport() {
   $('#cad').onclick = async () => {
     const btn = $('#cad'); btn.disabled = true; btn.textContent = 'Preparando…';
     try {
-      const cad = await fetch('cadastro-base.json').then(r => r.json());
+      const cad = await fetch('/privado/cadastro-base.json', { headers: { 'x-senha': SENHA } }).then(r => { if (!r.ok) throw new Error(r.status); return r.json(); });
       let n = 0;
       cad.services.forEach(s => { const st = ST[s.id]; if (st && st.done && s.status !== 'Concluído') { s.status = 'Concluído'; n++; } });
       cad.exportedAt = new Date().toISOString();

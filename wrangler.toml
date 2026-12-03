@@ -9,6 +9,8 @@ preview_urls = false
 [assets]
 directory = "./public"
 binding = "ASSETS"
+# o Worker confere a senha antes de entregar o que está em /privado/
+run_worker_first = ["/api/*", "/privado/*"]
 
 # Banco dos checks e do histórico. Sem database_id, o Wrangler cria o banco no primeiro deploy.
 [[d1_databases]]
