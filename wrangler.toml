@@ -2,6 +2,10 @@ name = "calha-norte-campo"
 main = "src/worker.js"
 compatibility_date = "2026-11-01"
 
+# Endereço público calha-norte-campo.<conta>.workers.dev
+workers_dev = true
+preview_urls = false
+
 [assets]
 directory = "./public"
 binding = "ASSETS"
