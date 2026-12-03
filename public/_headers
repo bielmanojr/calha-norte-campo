@@ -1,0 +1,11 @@
+/*
+  X-Robots-Tag: noindex, nofollow
+  Referrer-Policy: same-origin
+/dados.json
+  Cache-Control: no-cache
+/app.js
+  Cache-Control: no-cache
+/estilo.css
+  Cache-Control: no-cache
+/mapas/*
+  Cache-Control: no-cache

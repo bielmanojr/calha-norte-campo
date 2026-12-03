@@ -1,0 +1,344 @@
+'use strict';
+// Calha Norte · Serviços em campo
+const PRI = {
+  'P1 · Crítica': { c: '#c62828', t: '#fff', k: 'p1', n: 'Crítica' },
+  'P2 · Alta': { c: '#e8711a', t: '#fff', k: 'p2', n: 'Alta' },
+  'P3 · Média': { c: '#e6b417', t: '#1f2a26', k: 'p3', n: 'Média' },
+  'P4 · Baixa': { c: '#2f6db3', t: '#fff', k: 'p4', n: 'Baixa' },
+  'A validar': { c: '#7b8580', t: '#fff', k: 'pv', n: 'A validar' },
+};
+const ORDER = ['P1 · Crítica', 'P2 · Alta', 'P3 · Média', 'P4 · Baixa'];
+const GREEN = '#2e9e5b', TEAL = '#0f5f53';
+const TAGU = 0.767; // etiquetas do mapa geral em escala fixa (mesmo arranjo do PDF)
+const $ = (s, el = document) => el.querySelector(s);
+const app = $('#app');
+let D = null, ST = {}, NAME = '';
+const svgCache = {};
+const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const pri = p => PRI[p] || PRI['A validar'];
+const fmt = iso => { try { return new Date(iso).toLocaleString('pt-BR', { timeZone: 'America/Sao_Paulo', day: '2-digit', month: '2-digit', year: 'numeric', hour: '2-digit', minute: '2-digit' }); } catch { return iso; } };
+
+// ---------- dados e situação ----------
+const mapById = id => D.maps.find(m => m.id === id);
+const svc = id => D.services[id];
+const svcDone = id => (ST[id] ? !!ST[id].done : svc(id).statusCadastro === 'Concluído');
+const pointDone = p => p.services.every(svcDone);
+function pointPrio(p) {
+  const pend = p.services.filter(s => !svcDone(s)).map(s => svc(s).priority);
+  if (!pend.length) return null;
+  const known = pend.filter(x => ORDER.includes(x));
+  return known.length ? known.sort((a, b) => ORDER.indexOf(a) - ORDER.indexOf(b))[0] : 'A validar';
+}
+const pointColor = p => { const pr = pointPrio(p); return pr ? pri(pr) : { c: GREEN, t: '#fff', k: 'ok', n: 'Concluído' }; };
+const pointTitle = p => (p.name ? p.name + ' · ' : '') + svc(p.services[0]).title + (p.services.length > 1 ? ` + ${p.services.length - 1} serviço` : '');
+function mapProgress(ids) {
+  let t = 0, d = 0;
+  ids.forEach(id => mapById(id).points.forEach(p => { t++; if (pointDone(p)) d++; }));
+  return { t, d };
+}
+
+// ---------- rede ----------
+async function api(path, opt) {
+  const r = await fetch(path, opt);
+  if (!r.ok) throw new Error('HTTP ' + r.status);
+  return r.json();
+}
+async function loadStatus() {
+  try {
+    const rows = await api('/api/status');
+    const m = {}; rows.forEach(r => { m[r.sid] = { done: !!r.done, by: r.nome, at: r.quando }; });
+    const changed = JSON.stringify(m) !== JSON.stringify(ST);
+    ST = m; if (changed) render();
+  } catch (e) { /* sem conexão: mantém o último estado */ }
+}
+async function setDone(sid, done) {
+  if (!NAME) { askName(); return; }
+  const prev = ST[sid];
+  ST[sid] = { done, by: NAME, at: new Date().toISOString() };
+  render();
+  try {
+    await api('/api/check', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ sid, done, nome: NAME }) });
+    toast(done ? 'Marcado como concluído ✓' : 'Marcação desfeita');
+  } catch (e) {
+    if (prev) ST[sid] = prev; else delete ST[sid];
+    render(); toast('Não foi possível salvar. Verifique a internet e tente de novo.');
+  }
+}
+
+// ---------- interface comum ----------
+let toastT;
+function toast(msg) { const t = $('#toast'); t.textContent = msg; t.classList.add('on'); clearTimeout(toastT); toastT = setTimeout(() => t.classList.remove('on'), 2600); }
+function topbar() {
+  const all = D.maps.flatMap(m => m.points); const d = all.filter(pointDone).length;
+  $('#prog').textContent = `${d}/${all.length} pontos concluídos`;
+  $('#who').textContent = NAME ? '👤 ' + NAME : 'Entrar';
+}
+function legend() {
+  return `<div class="legend">${Object.values(PRI).map(p => `<span><i style="background:${p.c}"></i>${p.n}</span>`).join('')}<span><i style="background:${GREEN}"></i>Concluído</span></div>`;
+}
+function dotHtml(p) { const c = pointColor(p); return `<span class="dot ${c.k}" style="background:${c.c}">${p.n}</span>`; }
+function chip(prio) { const p = pri(prio); return `<span class="chip ${p.k}" style="background:${p.c}">${p.n}</span>`; }
+async function getSvg(file) {
+  if (!svgCache[file]) svgCache[file] = fetch(file).then(r => r.text());
+  return svgCache[file];
+}
+const NS = 'http://www.w3.org/2000/svg';
+function el(tag, attrs = {}, parent) {
+  const e = document.createElementNS(NS, tag);
+  for (const [k, v] of Object.entries(attrs)) e.setAttribute(k, v);
+  if (parent) parent.appendChild(e); return e;
+}
+function ppu(svg, m) { const w = svg.getBoundingClientRect().width || 1; return w / m.viewBox[2]; }
+
+async function mountMap(box, m, draw) {
+  box.innerHTML = await getSvg(m.svg);
+  const svg = box.querySelector('svg');
+  const ratio = m.viewBox[2] / m.viewBox[3];
+  if (m.id === 'modelo-porto' && !box.classList.contains('mini')) { box.classList.add('wide'); box.style.setProperty('--minw', '1100px'); }
+  else if (ratio > 1.7) { box.classList.add('wide'); box.style.setProperty('--minw', '720px'); }
+  const layer = el('g', { class: 'overlay' }, svg);
+  const paint = () => { layer.innerHTML = ''; draw(layer, ppu(svg, m)); };
+  requestAnimationFrame(paint);
+  svg.addEventListener('click', ev => { const g = ev.target.closest('[data-go]'); if (g) location.hash = g.getAttribute('data-go'); });
+  box._paint = paint;
+}
+
+function drawPoint(layer, p, x, y, r, go, opts = {}) {
+  const c = pointColor(p);
+  const g = el('g', { class: 'pt', 'data-go': go }, layer);
+  if (opts.ring) el('circle', { cx: x, cy: y, r: r * 1.55, fill: 'none', stroke: c.c, 'stroke-width': r * 0.22 }, g);
+  el('circle', { cx: x, cy: y, r: r * 1.35, fill: 'transparent' }, g); // área de toque
+  el('circle', { cx: x, cy: y, r, fill: c.c, stroke: '#fff', 'stroke-width': r * 0.16 }, g);
+  const t = el('text', { x, y: y + r * 0.37, 'text-anchor': 'middle', 'font-size': r * 1.05, fill: c.t }, g);
+  t.textContent = p.n;
+}
+
+function drawTag(layer, { ax, ay, tx, ty, align, num, label, color, go, u }) {
+  const fs = 12.5 / u, h = 24 / u, bw = 24 / u, pad = 7 / u;
+  const g = el('g', { class: 'clk', 'data-go': go }, layer);
+  const txt = el('text', { class: 'tagtxt', 'font-size': fs }, g); txt.textContent = label;
+  const tw = txt.getComputedTextLength() + bw + pad * 2;
+  const x0 = align === 'c' ? tx - tw / 2 : align === 'r' ? tx - tw : tx, y0 = ty - h / 2;
+  const ex = Math.min(Math.max(ax, x0), x0 + tw), ey = Math.min(Math.max(ay, y0), y0 + h);
+  const line = el('line', { x1: ax, y1: ay, x2: ex, y2: ey, stroke: color, 'stroke-width': 1.3 / u });
+  g.insertBefore(line, txt);
+  const dot = el('circle', { cx: ax, cy: ay, r: 4 / u, fill: color, stroke: '#fff', 'stroke-width': 1.2 / u }); g.insertBefore(dot, txt);
+  const rect = el('rect', { x: x0, y: y0, width: tw, height: h, rx: 5 / u, fill: '#fff', stroke: color, 'stroke-width': 1.4 / u }); g.insertBefore(rect, txt);
+  const badge = el('rect', { x: x0, y: y0, width: bw, height: h, rx: 5 / u, fill: color }); g.insertBefore(badge, txt);
+  const n = el('text', { class: 'tagn', x: x0 + bw / 2, y: y0 + h / 2 + fs * 0.36, 'text-anchor': 'middle', 'font-size': fs }, g); n.textContent = num;
+  txt.setAttribute('x', x0 + bw + pad); txt.setAttribute('y', y0 + h / 2 + fs * 0.36);
+}
+
+// ---------- telas ----------
+async function viewHome() {
+  const m = mapById('modelo-porto');
+  app.innerHTML = `
+    <h1>Mapa geral do porto</h1>
+    <p class="sub">Toque no nome da construção para abrir a planta. Toque no número para abrir o serviço.</p>
+    <div class="mapbox" id="mbox"></div>
+    <p class="hint">Arraste o mapa para o lado para ver tudo. Use dois dedos para aproximar.</p>
+    ${legend()}
+    <h2 class="sec">Construções</h2>
+    <div class="grid">${D.buildings.map(b => {
+      const pr = mapProgress(b.plans);
+      return `<a class="card" href="#/m/${b.plans[0]}"><span class="num">${b.n}</span><span style="flex:1;min-width:0"><div class="t">${esc(b.name)}</div>
+        <div class="s">${pr.d}/${pr.t} pontos concluídos${b.plans.length > 1 ? ' · 2 pavimentos' : ''}</div><div class="bar"><b style="width:${pr.t ? 100 * pr.d / pr.t : 0}%"></b></div></span><span class="go">›</span></a>`;
+    }).join('')}</div>
+    <h2 class="sec">Pontos no pátio</h2>
+    <div class="list">${m.points.map(p => pointCard(m, p)).join('')}</div>
+    <div class="row" style="margin-top:18px"><a class="btn" href="#/relatorio">Relatório e histórico</a></div>
+    <p class="foot">${esc(D.versao)} · prioridades preliminares, sujeitas à validação técnica.</p>`;
+  await mountMap($('#mbox'), m, (layer, u) => {
+    D.buildings.forEach(b => {
+      const [kind, g] = b.foot;
+      const go = '#/m/' + b.plans[0];
+      if (kind === 'rect') el('rect', { x: g[0] - 4, y: g[1] - 4, width: g[2] + 8, height: g[3] + 8, fill: 'transparent', class: 'clk', 'data-go': go }, layer);
+      else el('circle', { cx: g[0], cy: g[1], r: g[2] + 4, fill: 'transparent', class: 'clk', 'data-go': go }, layer);
+      drawTag(layer, { ax: b.anchor[0], ay: b.anchor[1], tx: b.tag[0], ty: b.tag[1], align: b.tag[2], num: b.n,
+        label: b.name + (b.plans.length > 1 ? ' · 2 pav.' : ''), color: TEAL, go, u: TAGU });
+    });
+    m.points.forEach(p => {
+      const c = pointColor(p);
+      const [tx, ty] = p.tag || [p.x + 40, p.y - 30];
+      drawTag(layer, { ax: p.x, ay: p.y, tx, ty, align: 'c', num: p.n, label: p.name || svc(p.services[0]).title.slice(0, 26), color: c.c, go: `#/p/${m.id}/${p.n}`, u: TAGU });
+    });
+  });
+}
+
+function pointCard(m, p) {
+  const pr = pointPrio(p);
+  const st = pointDone(p) ? (() => { const last = p.services.map(s => ST[s]).filter(Boolean).sort((a, b) => (a.at < b.at ? 1 : -1))[0];
+    return `<span class="ok">Concluído</span>${last && last.by ? ' · ' + esc(last.by) : ''}`; })() : esc(pri(pr).n);
+  return `<a class="card" href="#/p/${m.id}/${p.n}">${dotHtml(p)}<span style="flex:1;min-width:0"><div class="t">${esc(pointTitle(p))}</div><div class="s">${st}</div></span><span class="go">›</span></a>`;
+}
+
+function crumbsFor(m, extra) {
+  const b = D.buildings.find(x => x.id === m.building);
+  const parts = [`<a href="#/">Mapa geral</a>`];
+  if (b) parts.push(`<a href="#/m/${m.id}">${esc(b.name)}${m.floor ? ' · ' + esc(m.floor) : ''}</a>`);
+  if (extra) parts.push(extra);
+  return `<div class="crumbs">${parts.join(' › ')}</div>`;
+}
+
+async function viewPlan(mid) {
+  const m = mapById(mid); if (!m) return viewHome();
+  if (m.id === 'modelo-porto') return viewHome();
+  const b = D.buildings.find(x => x.id === m.building);
+  const tabs = b.plans.length > 1 ? `<div class="tabs">${b.plans.map(pid => { const o = mapById(pid);
+    return `<a class="tab ${pid === mid ? 'on' : ''}" href="#/m/${pid}">${esc(o.floor)}</a>`; }).join('')}</div>` : '';
+  const pr = mapProgress([mid]);
+  app.innerHTML = `
+    ${crumbsFor(m)}
+    <h1>${esc(m.title)}</h1>
+    <p class="sub">${pr.d}/${pr.t} pontos concluídos · toque no número para abrir o serviço.</p>
+    ${tabs}
+    <div class="layout plan">
+      <div><div class="mapbox" id="mbox"></div>${legend()}</div>
+      <div><h2 class="sec" style="margin-top:0">Pontos desta planta (${m.points.length})</h2>
+      <div class="list">${m.points.map(p => pointCard(m, p)).join('')}</div>
+      <div class="row" style="margin-top:12px"><a class="btn" href="#/">‹ Mapa geral</a></div></div>
+    </div>`;
+  await mountMap($('#mbox'), m, (layer, u) => {
+    [...m.points].sort((a, b) => b.n - a.n).forEach(p => drawPoint(layer, p, p.x, p.y, 14 / u, `#/p/${m.id}/${p.n}`));
+  });
+}
+
+async function viewPoint(mid, n) {
+  const m = mapById(mid); const p = m && m.points.find(x => x.n === +n);
+  if (!p) return viewPlan(mid);
+  const idx = m.points.indexOf(p), prev = m.points[idx - 1], next = m.points[idx + 1];
+  const back = m.id === 'modelo-porto' ? '#/' : `#/m/${m.id}`;
+  const where = m.id === 'modelo-porto' ? 'Pátio · mapa geral' : m.title;
+  const multi = p.services.length > 1;
+  const svcHtml = p.services.map((sid, i) => {
+    const s = svc(sid); const st = ST[sid]; const done = svcDone(sid);
+    const sections = [s.body && ['O que fazer', s.body], ...s.comps.map(c => ['Complemento', c]), s.obs && ['Observação', s.obs]].filter(Boolean);
+    let action;
+    if (done) {
+      const who = st && st.by ? `por <b>${esc(st.by)}</b> em ${fmt(st.at)}` : 'no cadastro';
+      action = `<div class="donebox">✓ Concluído ${who}</div><div class="row"><button class="btn" data-undo="${sid}">Desfazer</button></div>`;
+    } else action = `<div class="row"><button class="btn primary big" data-done="${sid}">Marcar como concluído</button></div>`;
+    return `<div class="svc">${multi ? `<div class="crumbs">Serviço ${i + 1} de ${p.services.length}</div>` : ''}${chip(s.priority)}
+      <h3>${esc(s.title)}</h3>${sections.map(([h, t]) => `<div class="lbl">${h}</div><p>${esc(t)}</p>`).join('')}${action}</div>`;
+  }).join('');
+  const photos = p.services.flatMap(sid => svc(sid).photos.map(ph => ({ ...ph, sid })));
+  app.innerHTML = `
+    ${crumbsFor(m, 'Ponto ' + p.n)}
+    <h1>Ponto ${p.n}${p.name ? ' · ' + esc(p.name) : ''}</h1>
+    <p class="sub">${esc(where)}</p>
+    <div class="row"><a class="btn" href="${back}">‹ Voltar ${m.id === 'modelo-porto' ? 'ao mapa geral' : 'à planta'}</a>${m.id !== 'modelo-porto' ? '<a class="btn" href="#/">Mapa geral</a>' : ''}</div>
+    <div class="layout point">
+      <div class="a-svc">${svcHtml}</div>
+      <div class="a-fotos"><h2 class="sec" style="margin-top:0">Fotos (${photos.length})</h2>
+        ${photos.length ? `<div class="photos">${photos.map((ph, i) => `<button type="button" data-photo="${esc(ph.src)}" aria-label="Abrir foto ${i + 1}"><img loading="lazy" src="${esc(ph.src)}" alt="Foto ${i + 1}"></button>`).join('')}</div>` : '<div class="empty">Sem foto vinculada.</div>'}
+      </div>
+      <div class="a-mapa"><h2 class="sec" style="margin-top:0">Onde fica</h2><div class="mapbox mini" id="mbox"></div><p class="hint">Ponto ${p.n} destacado. Toque nele para voltar ${m.id === 'modelo-porto' ? 'ao mapa geral' : 'à planta'}.</p></div>
+    </div>
+    <div class="row" style="margin-top:14px;justify-content:space-between">
+      ${prev ? `<a class="btn" href="#/p/${m.id}/${prev.n}">‹ Ponto ${prev.n}</a>` : '<span></span>'}
+      ${next ? `<a class="btn" href="#/p/${m.id}/${next.n}">Ponto ${next.n} ›</a>` : ''}
+    </div>`;
+  app.querySelectorAll('[data-done]').forEach(b => b.onclick = () => setDone(b.dataset.done, true));
+  app.querySelectorAll('[data-undo]').forEach(b => b.onclick = () => { if (confirm('Desfazer a marcação de concluído deste serviço?')) setDone(b.dataset.undo, false); });
+  app.querySelectorAll('[data-photo]').forEach(b => b.onclick = () => openPhoto(b.dataset.photo));
+  await mountMap($('#mbox'), m, (layer, u) => {
+    m.points.filter(o => o !== p).forEach(o => el('circle', { cx: o.x, cy: o.y, r: 5 / u, fill: '#b8c0bb' }, layer));
+    drawPoint(layer, p, p.x, p.y, 13 / u, back, { ring: true });
+  });
+}
+
+async function viewReport() {
+  app.innerHTML = `<div class="crumbs"><a href="#/">Mapa geral</a> › Relatório</div><h1>Relatório e histórico</h1><p class="sub">Carregando…</p>`;
+  let hist = [];
+  try { await loadStatus(); hist = await api('/api/historico'); } catch (e) { toast('Sem conexão para carregar o histórico.'); }
+  const rows = [];
+  D.maps.forEach(m => m.points.forEach(p => p.services.forEach(sid => {
+    const s = svc(sid), st = ST[sid], done = svcDone(sid);
+    const b = D.buildings.find(x => x.id === m.building);
+    rows.push({ local: m.id === 'modelo-porto' ? 'Pátio' : (b.name + (m.floor ? ' · ' + m.floor : '')), ponto: p.n + (p.name ? ' · ' + p.name : ''),
+      codigo: s.code || '', servico: s.title, prioridade: pri(s.priority).n, situacao: done ? 'Concluído' : 'Não concluído',
+      por: st && st.done ? st.by : '', quando: st && st.done ? fmt(st.at) : '' });
+  })));
+  const nd = rows.filter(r => r.situacao === 'Concluído').length;
+  app.innerHTML = `
+    <div class="crumbs"><a href="#/">Mapa geral</a> › Relatório</div>
+    <h1>Relatório e histórico</h1>
+    <p class="sub">${nd} de ${rows.length} serviços concluídos.</p>
+    <div class="row">
+      <button class="btn primary" id="csv">Baixar planilha (CSV)</button>
+      <button class="btn" id="cad">Baixar cadastro atualizado (para o HTML)</button>
+    </div>
+    <h2 class="sec">Situação dos serviços</h2>
+    <div class="tblwrap"><table><thead><tr><th>Local</th><th>Ponto</th><th>Serviço</th><th>Prioridade</th><th>Situação</th><th>Quem marcou</th><th>Quando</th></tr></thead>
+    <tbody>${rows.map(r => `<tr><td>${esc(r.local)}</td><td>${esc(r.ponto)}</td><td>${esc(r.servico)}</td><td>${esc(r.prioridade)}</td><td class="${r.situacao === 'Concluído' ? 'ok' : ''}">${r.situacao}</td><td>${esc(r.por)}</td><td>${esc(r.quando)}</td></tr>`).join('')}</tbody></table></div>
+    <h2 class="sec">Histórico (entradas e marcações)</h2>
+    ${hist.length ? `<div class="tblwrap"><table><thead><tr><th>Quando</th><th>Quem</th><th>O que fez</th></tr></thead><tbody>${hist.map(h => {
+      const s = h.sid && D.services[h.sid];
+      const what = h.acao === 'entrada' ? 'Entrou no site' : (h.acao === 'concluiu' ? 'Marcou concluído: ' : 'Desfez concluído: ') + (s ? s.title : (h.sid || ''));
+      return `<tr><td>${fmt(h.quando)}</td><td>${esc(h.nome)}</td><td>${esc(what)}</td></tr>`; }).join('')}</tbody></table></div>` : '<div class="empty">Nenhum registro ainda.</div>'}`;
+  $('#csv').onclick = () => {
+    const head = ['Local', 'Ponto', 'Código', 'Serviço', 'Prioridade', 'Situação', 'Quem marcou', 'Quando'];
+    const lines = [head, ...rows.map(r => [r.local, r.ponto, r.codigo, r.servico, r.prioridade, r.situacao, r.por, r.quando])]
+      .map(a => a.map(v => '"' + String(v).replace(/"/g, '""') + '"').join(';'));
+    download(new Blob(['﻿' + lines.join('\r\n')], { type: 'text/csv;charset=utf-8' }), `Calha_Norte_Relatorio_${stamp()}.csv`);
+  };
+  $('#cad').onclick = async () => {
+    const btn = $('#cad'); btn.disabled = true; btn.textContent = 'Preparando…';
+    try {
+      const cad = await fetch('cadastro-base.json').then(r => r.json());
+      let n = 0;
+      cad.services.forEach(s => { const st = ST[s.id]; if (st && st.done && s.status !== 'Concluído') { s.status = 'Concluído'; n++; } });
+      cad.exportedAt = new Date().toISOString();
+      download(new Blob([JSON.stringify(cad)], { type: 'application/json' }), `Calha_Norte_Cadastro_${stamp()}.json`);
+      toast(`${n} serviço(s) passaram para Concluído no arquivo.`);
+    } catch (e) { toast('Não foi possível gerar o cadastro.'); }
+    btn.disabled = false; btn.textContent = 'Baixar cadastro atualizado (para o HTML)';
+  };
+}
+const stamp = () => new Date().toLocaleString('sv-SE', { timeZone: 'America/Sao_Paulo' }).slice(0, 16).replace(/[: ]/g, '-');
+function download(blob, name) { const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = name; document.body.appendChild(a); a.click(); setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 1500); }
+
+function openPhoto(src) { const lb = $('#lightbox'); $('img', lb).src = src; lb.hidden = false; }
+$('#lightbox').addEventListener('click', () => { $('#lightbox').hidden = true; });
+
+// ---------- nome ----------
+function askName() { const d = $('#nameDlg'); $('#nameInput').value = NAME; d.showModal(); setTimeout(() => $('#nameInput').focus(), 50); }
+$('#nameForm').addEventListener('submit', () => {
+  const v = $('#nameInput').value.trim().replace(/\s+/g, ' ').slice(0, 60); if (!v) return;
+  const changed = v !== NAME; NAME = v;
+  try { localStorage.setItem('cn_nome', v); } catch {}
+  if (changed) { try { sessionStorage.setItem('cn_entrada', ''); } catch {} registerEntry(); }
+  topbar();
+});
+$('#nameDlg').addEventListener('cancel', e => { if (!NAME) e.preventDefault(); });
+$('#who').addEventListener('click', askName);
+function registerEntry() {
+  try { if (sessionStorage.getItem('cn_entrada') === NAME) return; sessionStorage.setItem('cn_entrada', NAME); } catch {}
+  fetch('/api/entrada', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ nome: NAME }) }).catch(() => {});
+}
+
+// ---------- rotas ----------
+let rendering = 0;
+async function render() {
+  if (!D) return;
+  topbar();
+  const keep = window.scrollY; const h = location.hash.replace(/^#\/?/, '').split('/');
+  const token = ++rendering;
+  if (h[0] === 'm') await viewPlan(h[1]);
+  else if (h[0] === 'p') await viewPoint(h[1], h[2]);
+  else if (h[0] === 'relatorio') await viewReport();
+  else await viewHome();
+  if (token === rendering && render._same) window.scrollTo(0, keep);
+}
+window.addEventListener('hashchange', () => { render._same = false; render().then(() => { window.scrollTo(0, 0); render._same = true; }); });
+let rz; window.addEventListener('resize', () => { clearTimeout(rz); rz = setTimeout(() => { const b = $('#mbox'); if (b && b._paint) b._paint(); }, 150); });
+document.addEventListener('visibilitychange', () => { if (!document.hidden) loadStatus(); });
+
+(async function init() {
+  try { NAME = localStorage.getItem('cn_nome') || ''; } catch {}
+  D = await fetch('dados.json').then(r => r.json());
+  await loadStatus();
+  render._same = false; await render(); render._same = true;
+  if (!NAME) askName(); else registerEntry();
+  setInterval(() => { if (!document.hidden) { render._same = true; loadStatus(); } }, 20000);
+})();
