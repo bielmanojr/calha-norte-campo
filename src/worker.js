@@ -85,8 +85,12 @@ export default {
       }
       if (p === '/api/historico' && m === 'GET') {
         if (!(await senhaOk(request, env))) return negado(env);
-        const { results } = await (await db(env)).prepare('SELECT quando, nome, acao, sid FROM historico ORDER BY id DESC LIMIT 2000').all();
-        return json(results);
+        // nada é apagado; por padrão mostra os últimos 31 dias (?dias=90, ?dias=tudo)
+        const d = await db(env); const q = url.searchParams.get('dias');
+        if (q === 'tudo') return json((await d.prepare('SELECT quando, nome, acao, sid FROM historico ORDER BY id DESC').all()).results);
+        const dias = Math.min(Math.max(parseInt(q, 10) || 31, 1), 3650);
+        const desde = new Date(Date.now() - dias * 86400000).toISOString();
+        return json((await d.prepare('SELECT quando, nome, acao, sid FROM historico WHERE quando >= ?1 ORDER BY id DESC').bind(desde).all()).results);
       }
       if (p === '/api/check' && m === 'POST') {
         const b = await readJson(request); if (!b) return json({ erro: 'corpo inválido' }, 400);

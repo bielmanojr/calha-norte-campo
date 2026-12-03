@@ -321,6 +321,7 @@ async function viewPoint(mid, n) {
   });
 }
 
+let HDIAS = '31';
 let SENHA = (() => { try { return sessionStorage.getItem('cn_rel') || ''; } catch { return ''; } })();
 function viewReportLogin(msg, after, titulo) {
   after = after || viewReport; titulo = titulo || 'Relatório e histórico';
@@ -347,13 +348,17 @@ function viewReportLogin(msg, after, titulo) {
     } catch { viewReportLogin('Sem conexão. Tente de novo.', after, titulo); }
   };
 }
+function histWhat(h) {
+  const s = h.sid && D.services[h.sid];
+  return h.acao === 'entrada' ? 'Entrou no site' : h.acao === 'alterou' ? 'Alterou o cadastro: ' + (h.sid || '') : (h.acao === 'concluiu' ? 'Marcou concluído: ' : 'Desfez concluído: ') + (s ? s.title : (h.sid || ''));
+}
 async function viewReport() {
   if (!SENHA) return viewReportLogin();
   app.innerHTML = `<div class="crumbs"><a href="#/">Mapa geral</a> › Relatório</div><h1>Relatório e histórico</h1><p class="sub">Carregando…</p>`;
   let hist = [];
   try {
     await loadStatus();
-    const r = await fetch('/api/historico', { headers: { 'x-senha': SENHA } });
+    const r = await fetch('/api/historico?dias=' + HDIAS, { headers: { 'x-senha': SENHA } });
     if (r.status === 401 || r.status === 503) { SENHA = ''; try { sessionStorage.removeItem('cn_rel'); } catch {} return viewReportLogin('Digite a senha novamente.'); }
     hist = await r.json();
   } catch (e) { toast('Sem conexão para carregar o histórico.'); }
@@ -378,11 +383,16 @@ async function viewReport() {
     <h2 class="sec">Situação dos serviços</h2>
     <div class="tblwrap"><table><thead><tr><th>Local</th><th>Ponto</th><th>Serviço</th><th>Prioridade</th><th>Situação</th><th>Quem marcou</th><th>Quando</th></tr></thead>
     <tbody>${rows.map(r => `<tr><td>${esc(r.local)}</td><td>${esc(r.ponto)}</td><td>${esc(r.servico)}</td><td>${esc(r.prioridade)}</td><td class="${r.situacao === 'Concluído' ? 'ok' : ''}">${r.situacao}</td><td>${esc(r.por)}</td><td>${esc(r.quando)}</td></tr>`).join('')}</tbody></table></div>
-    <h2 class="sec">Histórico (entradas e marcações)</h2>
-    ${hist.length ? `<div class="tblwrap"><table><thead><tr><th>Quando</th><th>Quem</th><th>O que fez</th></tr></thead><tbody>${hist.map(h => {
-      const s = h.sid && D.services[h.sid];
-      const what = h.acao === 'entrada' ? 'Entrou no site' : h.acao === 'alterou' ? 'Alterou o cadastro: ' + (h.sid || '') : (h.acao === 'concluiu' ? 'Marcou concluído: ' : 'Desfez concluído: ') + (s ? s.title : (h.sid || ''));
-      return `<tr><td>${fmt(h.quando)}</td><td>${esc(h.nome)}</td><td>${esc(what)}</td></tr>`; }).join('')}</tbody></table></div>` : '<div class="empty">Nenhum registro ainda.</div>'}`;
+    <div class="sechead"><h2 class="sec">Histórico (entradas, marcações e alterações)</h2>
+      <div class="seg" role="group" aria-label="Período">${[['31', '31 dias'], ['90', '90 dias'], ['tudo', 'Tudo']].map(([k, l]) => `<button type="button" data-dias="${k}" class="${HDIAS === k ? 'on' : ''}">${l}</button>`).join('')}</div></div>
+    <p class="hint" style="margin:-2px 2px 8px">Nada é apagado: o registro completo fica guardado. ${hist.length} registro${hist.length === 1 ? '' : 's'} no período.</p>
+    ${hist.length ? `<div class="row"><button class="btn" id="histcsv" type="button">Baixar histórico (CSV)</button></div>
+    <div class="tblwrap"><table><thead><tr><th>Quando</th><th>Quem</th><th>O que fez</th></tr></thead><tbody>${hist.map(h => `<tr><td>${fmt(h.quando)}</td><td>${esc(h.nome)}</td><td>${esc(histWhat(h))}</td></tr>`).join('')}</tbody></table></div>` : '<div class="empty">Nenhum registro no período.</div>'}`;
+  app.querySelectorAll('[data-dias]').forEach(b => b.onclick = () => { HDIAS = b.dataset.dias; viewReport(); });
+  const hc = $('#histcsv'); if (hc) hc.onclick = () => {
+    const lines = [['Quando', 'Quem', 'O que fez'], ...hist.map(h => [fmt(h.quando), h.nome, histWhat(h)])].map(r => r.map(v => '"' + String(v).replace(/"/g, '""') + '"').join(';'));
+    download(new Blob(['\ufeff' + lines.join('\r\n')], { type: 'text/csv;charset=utf-8' }), `Calha_Norte_Historico_${stamp()}.csv`);
+  };
   $('#sair').onclick = () => { SENHA = ''; try { sessionStorage.removeItem('cn_rel'); } catch {} location.hash = '#/'; };
   $('#csv').onclick = () => {
     const head = ['Local', 'Ponto', 'Código', 'Serviço', 'Prioridade', 'Situação', 'Quem marcou', 'Quando'];
